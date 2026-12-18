@@ -178,6 +178,7 @@ def main() -> None:
     ap.add_argument("--export-prefix", required=True)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--min-bytes", type=int, default=110_000_000)
+    ap.add_argument("--compact-bundle", action="store_true", help="Also export <185 MiB 4-bit embedding-quantized bundle GGUFs")
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -196,37 +197,64 @@ def main() -> None:
     shutil.rmtree(merged_dir, ignore_errors=True)
 
     exports = []
-    # Try IQ4_XS + Q4_K_M first; if IQ4_XS rejects 640/896 non-256 block dim, automatically export Q4_0!
-    desired_quants = ["IQ4_XS", "Q4_K_M"]
-    for qtype in list(desired_quants):
-        out_fn = f"{args.export_prefix}-{qtype}.gguf"
-        out_path = os.path.join(args.out_dir, out_fn)
-        print(f"[Quantize] {args.export_prefix} -> {qtype} ({out_path}) ...", flush=True)
-        res = subprocess.run([quant_bin, f32_gguf, out_path, qtype], env=quant_env)
-        if res.returncode != 0:
-            if os.path.exists(out_path):
-                os.remove(out_path)
-            if qtype == "IQ4_XS" and "Q4_0" not in desired_quants:
-                print(f"[Quantize] IQ4_XS unsupported for tensor block size; exporting ultra-compact Q4_0 instead...", flush=True)
-                desired_quants.append("Q4_0")
-                continue
-            raise RuntimeError(f"llama-quantize failed for {qtype} with exit code {res.returncode}")
+    if args.compact_bundle:
+        compact_specs = [
+            ("Compact4Bit", ["--token-embedding-type", "q4_0", "--output-tensor-type", "q4_0", f32_gguf, "{out}", "Q4_K_M"]),
+            ("Q4_0", ["--token-embedding-type", "q4_0", "--output-tensor-type", "q4_0", f32_gguf, "{out}", "Q4_0"]),
+        ]
+        for label, cmd_tmpl in compact_specs:
+            out_fn = f"{args.export_prefix}-{label}.gguf"
+            out_path = os.path.join(args.out_dir, out_fn)
+            cmd = [quant_bin] + [ out_path if x == "{out}" else x for x in cmd_tmpl ]
+            print(f"[Quantize-Compact] {' '.join(cmd)} ...", flush=True)
+            subprocess.check_call(cmd, env=quant_env)
+            with open(out_path, "rb") as gf:
+                magic = gf.read(4)
+            assert magic == b"GGUF", f"Bad GGUF header on {out_path}: {magic}"
+            sz = os.path.getsize(out_path)
+            assert args.min_bytes <= sz < 185 * 1024 * 1024, f"Compact GGUF size out of target (<185 MiB): {sz} B"
+            digest = sha256_file(out_path)
+            exports.append({
+                "filename": out_fn,
+                "quant": label,
+                "bytes": sz,
+                "mb": round(sz / 1e6, 2),
+                "mib": round(sz / (1024 * 1024), 2),
+                "sha256": digest,
+            })
+            print(f"[OK-Compact] {out_fn}: {sz:,} bytes ({sz/(1024*1024):.2f} MiB) | sha256={digest}", flush=True)
+    else:
+        # Try IQ4_XS + Q4_K_M first; if IQ4_XS rejects 640/896 non-256 block dim, automatically export Q4_0!
+        desired_quants = ["IQ4_XS", "Q4_K_M"]
+        for qtype in list(desired_quants):
+            out_fn = f"{args.export_prefix}-{qtype}.gguf"
+            out_path = os.path.join(args.out_dir, out_fn)
+            print(f"[Quantize] {args.export_prefix} -> {qtype} ({out_path}) ...", flush=True)
+            res = subprocess.run([quant_bin, f32_gguf, out_path, qtype], env=quant_env)
+            if res.returncode != 0:
+                if os.path.exists(out_path):
+                    os.remove(out_path)
+                if qtype == "IQ4_XS" and "Q4_0" not in desired_quants:
+                    print(f"[Quantize] IQ4_XS unsupported for tensor block size; exporting ultra-compact Q4_0 instead...", flush=True)
+                    desired_quants.append("Q4_0")
+                    continue
+                raise RuntimeError(f"llama-quantize failed for {qtype} with exit code {res.returncode}")
 
-        with open(out_path, "rb") as gf:
-            magic = gf.read(4)
-        assert magic == b"GGUF", f"Bad GGUF header on {out_path}: {magic}"
-        sz = os.path.getsize(out_path)
-        assert sz >= args.min_bytes, f"Unexpectedly small GGUF ({sz} B < {args.min_bytes} B)"
-        digest = sha256_file(out_path)
-        exports.append({
-            "filename": out_fn,
-            "quant": qtype,
-            "bytes": sz,
-            "mb": round(sz / 1e6, 2),
-            "mib": round(sz / (1024 * 1024), 2),
-            "sha256": digest,
-        })
-        print(f"[OK] {out_fn}: {sz:,} bytes ({sz/1e6:.1f} MB) | sha256={digest}", flush=True)
+            with open(out_path, "rb") as gf:
+                magic = gf.read(4)
+            assert magic == b"GGUF", f"Bad GGUF header on {out_path}: {magic}"
+            sz = os.path.getsize(out_path)
+            assert sz >= args.min_bytes, f"Unexpectedly small GGUF ({sz} B < {args.min_bytes} B)"
+            digest = sha256_file(out_path)
+            exports.append({
+                "filename": out_fn,
+                "quant": qtype,
+                "bytes": sz,
+                "mb": round(sz / 1e6, 2),
+                "mib": round(sz / (1024 * 1024), 2),
+                "sha256": digest,
+            })
+            print(f"[OK] {out_fn}: {sz:,} bytes ({sz/1e6:.1f} MB) | sha256={digest}", flush=True)
 
     os.remove(f32_gguf)
 
@@ -243,7 +271,12 @@ def main() -> None:
         "train_meta": train_meta,
         "exports": exports,
     }
-    manifest_path = os.path.join(args.out_dir, f"{args.export_prefix}_manifest.json")
+    manifest_name = (
+        f"{args.export_prefix}_compact_manifest.json"
+        if args.compact_bundle
+        else f"{args.export_prefix}_manifest.json"
+    )
+    manifest_path = os.path.join(args.out_dir, manifest_name)
     with open(manifest_path, "w", encoding="utf-8") as mf:
         json.dump(manifest, mf, ensure_ascii=False, indent=2)
     print(f"[COMPLETE] Exported all GGUFs & manifest -> {manifest_path}", flush=True)

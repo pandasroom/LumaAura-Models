@@ -1,0 +1,44 @@
+name: Export Ultra-Compact (<185 MiB) Bundled Gemma3-270M GGUF
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Workflow run ID containing adapters-LumaAura-Gemma3-270M"
+        required: false
+        default: "50246584515"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  export-compact-270m:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Trained Gemma3-270M LoRA Adapter
+        uses: actions/download-artifact@v4
+        with:
+          name: adapters-LumaAura-Gemma3-270M
+          path: /tmp/in_adapters_270m
+          run-id: ${{ inputs.source_run_id || '50246584515' }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Merge & Export <185 MiB 4-Bit Bundle GGUFs (Compact4Bit + Q4_0)
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q -U torch --index-url https://download.pytorch.org/whl/cpu
+          /tmp/venv/bin/pip install -q -U huggingface_hub safetensors sentencepiece protobuf transformers tiktoken
+          /tmp/venv/bin/python -u cloud_export_gguf.py \
+            --base-hf-model "unsloth/gemma-3-270m-it" \
+            --adapter-dir "/tmp/in_adapters_270m" \
+            --export-prefix "LumaAura-Gemma3-270M" \
+            --min-bytes 110000000 \
+            --compact-bundle \
+            --out-dir "/tmp/gguf_compact_270m"
+      - name: Upload <185 MiB Compact GGUFs to Release v1.0.0
+        run: |
+          ls -lh /tmp/gguf_compact_270m/
+          gh release upload v1.0.0 /tmp/gguf_compact_270m/* --clobber
