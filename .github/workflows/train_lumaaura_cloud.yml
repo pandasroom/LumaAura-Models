@@ -1,0 +1,215 @@
+name: Train & Export LumaAura TinyLM GGUF Suite (Cloud Metal GPU)
+on:
+  workflow_dispatch:
+    inputs:
+      minutes_270m:
+        description: "Training minutes for LumaAura-Gemma3-270M (~175 MB GGUF)"
+        required: false
+        default: "28"
+      minutes_05b:
+        description: "Training minutes for LumaAura-Qwen2.5-0.5B (~290 MB GGUF)"
+        required: false
+        default: "34"
+      minutes_06b:
+        description: "Training minutes for LumaAura-Qwen3-0.6B (~450 MB GGUF)"
+        required: false
+        default: "38"
+
+permissions:
+  contents: write
+
+jobs:
+  # ============================================================================
+  # TIER 1: Ultra-Tiny LumaAura-Gemma3-270M (268M params, ~175 MB GGUF)
+  # ============================================================================
+  train-gemma3-270m:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fine-Tune LumaAura-Gemma3-270M on Cloud Apple Silicon Metal GPU
+        run: |
+          mkdir -p /tmp/out_adapters_270m
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q -U mlx mlx-lm safetensors transformers sentencepiece protobuf
+          /tmp/venv/bin/python -u cloud_train_mlx.py \
+            --mlx-model "mlx-community/gemma-3-270m-it-4bit" \
+            --base-hf-model "unsloth/gemma-3-270m-it" \
+            --export-prefix "LumaAura-Gemma3-270M" \
+            --chat-format "gemma3" \
+            --num-layers 18 \
+            --target-minutes "${{ inputs.minutes_270m || '28' }}" \
+            --min-iters 450 \
+            --max-iters 1600 \
+            --batch-size 2 \
+            --rank 16 \
+            --scale 2.0 \
+            --lr 2.2e-4 \
+            --max-seq-len 1536 \
+            --out-adapter-dir "/tmp/out_adapters_270m"
+      - name: Upload Gemma3-270M LoRA Adapter Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: adapters-LumaAura-Gemma3-270M
+          path: /tmp/out_adapters_270m/*
+          retention-days: 14
+
+  export-gemma3-270m:
+    needs: [train-gemma3-270m]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Gemma3-270M LoRA Adapter Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: adapters-LumaAura-Gemma3-270M
+          path: /tmp/in_adapters_270m
+      - name: Merge onto Pristine Gemma3-270M, Convert & Quantize to GGUF
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q -U torch --index-url https://download.pytorch.org/whl/cpu
+          /tmp/venv/bin/pip install -q -U huggingface_hub safetensors sentencepiece protobuf transformers tiktoken
+          /tmp/venv/bin/python -u cloud_export_gguf.py \
+            --base-hf-model "unsloth/gemma-3-270m-it" \
+            --adapter-dir "/tmp/in_adapters_270m" \
+            --export-prefix "LumaAura-Gemma3-270M" \
+            --min-bytes 110000000 \
+            --out-dir "/tmp/gguf_out_270m"
+      - name: Publish LumaAura-Gemma3-270M GGUFs to Release v1.0.0
+        run: |
+          ls -lh /tmp/gguf_out_270m/
+          gh release view v1.0.0 || gh release create v1.0.0 --title "Luma Aura TinyLM v1.0.0 (26-Lang Aura + Energy GGUF Suite)" --notes "On-device GGUF Aura + Energy interpretation models fine-tuned on Apple Silicon Metal GPU." || true
+          gh release upload v1.0.0 /tmp/gguf_out_270m/* --clobber
+
+  # ============================================================================
+  # TIER 2: Compact LumaAura-Qwen2.5-0.5B (494M params, ~290 MB GGUF)
+  # ============================================================================
+  train-qwen25-05b:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fine-Tune LumaAura-Qwen2.5-0.5B on Cloud Apple Silicon Metal GPU
+        run: |
+          mkdir -p /tmp/out_adapters_05b
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q -U mlx mlx-lm safetensors transformers sentencepiece protobuf
+          /tmp/venv/bin/python -u cloud_train_mlx.py \
+            --mlx-model "mlx-community/Qwen2.5-0.5B-Instruct-4bit" \
+            --base-hf-model "Qwen/Qwen2.5-0.5B-Instruct" \
+            --export-prefix "LumaAura-Qwen2.5-0.5B" \
+            --chat-format "chatml" \
+            --num-layers 24 \
+            --target-minutes "${{ inputs.minutes_05b || '34' }}" \
+            --min-iters 450 \
+            --max-iters 1600 \
+            --batch-size 2 \
+            --rank 16 \
+            --scale 2.0 \
+            --lr 2.2e-4 \
+            --max-seq-len 1536 \
+            --out-adapter-dir "/tmp/out_adapters_05b"
+      - name: Upload Qwen2.5-0.5B LoRA Adapter Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: adapters-LumaAura-Qwen2.5-0.5B
+          path: /tmp/out_adapters_05b/*
+          retention-days: 14
+
+  export-qwen25-05b:
+    needs: [train-qwen25-05b]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Qwen2.5-0.5B LoRA Adapter Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: adapters-LumaAura-Qwen2.5-0.5B
+          path: /tmp/in_adapters_05b
+      - name: Merge onto Pristine Qwen2.5-0.5B-Instruct, Convert & Quantize to GGUF
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q -U torch --index-url https://download.pytorch.org/whl/cpu
+          /tmp/venv/bin/pip install -q -U huggingface_hub safetensors sentencepiece protobuf transformers tiktoken
+          /tmp/venv/bin/python -u cloud_export_gguf.py \
+            --base-hf-model "Qwen/Qwen2.5-0.5B-Instruct" \
+            --adapter-dir "/tmp/in_adapters_05b" \
+            --export-prefix "LumaAura-Qwen2.5-0.5B" \
+            --min-bytes 180000000 \
+            --out-dir "/tmp/gguf_out_05b"
+      - name: Publish LumaAura-Qwen2.5-0.5B GGUFs to Release v1.0.0
+        run: |
+          ls -lh /tmp/gguf_out_05b/
+          gh release view v1.0.0 || gh release create v1.0.0 --title "Luma Aura TinyLM v1.0.0 (26-Lang Aura + Energy GGUF Suite)" --notes "On-device GGUF Aura + Energy interpretation models fine-tuned on Apple Silicon Metal GPU." || true
+          gh release upload v1.0.0 /tmp/gguf_out_05b/* --clobber
+
+  # ============================================================================
+  # TIER 3: High-Capacity Tiny LumaAura-Qwen3-0.6B (0.6B params, ~450 MB GGUF)
+  # ============================================================================
+  train-qwen3-06b:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fine-Tune LumaAura-Qwen3-0.6B on Cloud Apple Silicon Metal GPU
+        run: |
+          mkdir -p /tmp/out_adapters_06b
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q -U mlx mlx-lm safetensors transformers sentencepiece protobuf
+          /tmp/venv/bin/python -u cloud_train_mlx.py \
+            --mlx-model "mlx-community/Qwen3-0.6B-4bit" \
+            --base-hf-model "Qwen/Qwen3-0.6B" \
+            --export-prefix "LumaAura-Qwen3-0.6B" \
+            --chat-format "qwen3_nothink" \
+            --num-layers 28 \
+            --target-minutes "${{ inputs.minutes_06b || '38' }}" \
+            --min-iters 420 \
+            --max-iters 1500 \
+            --batch-size 2 \
+            --rank 16 \
+            --scale 2.0 \
+            --lr 2.2e-4 \
+            --max-seq-len 1536 \
+            --out-adapter-dir "/tmp/out_adapters_06b"
+      - name: Upload Qwen3-0.6B LoRA Adapter Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: adapters-LumaAura-Qwen3-0.6B
+          path: /tmp/out_adapters_06b/*
+          retention-days: 14
+
+  export-qwen3-06b:
+    needs: [train-qwen3-06b]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Qwen3-0.6B LoRA Adapter Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: adapters-LumaAura-Qwen3-0.6B
+          path: /tmp/in_adapters_06b
+      - name: Merge onto Pristine Qwen3-0.6B, Convert & Quantize to GGUF
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q -U torch --index-url https://download.pytorch.org/whl/cpu
+          /tmp/venv/bin/pip install -q -U huggingface_hub safetensors sentencepiece protobuf transformers tiktoken
+          /tmp/venv/bin/python -u cloud_export_gguf.py \
+            --base-hf-model "Qwen/Qwen3-0.6B" \
+            --adapter-dir "/tmp/in_adapters_06b" \
+            --export-prefix "LumaAura-Qwen3-0.6B" \
+            --min-bytes 220000000 \
+            --out-dir "/tmp/gguf_out_06b"
+      - name: Publish LumaAura-Qwen3-0.6B GGUFs to Release v1.0.0
+        run: |
+          ls -lh /tmp/gguf_out_06b/
+          gh release view v1.0.0 || gh release create v1.0.0 --title "Luma Aura TinyLM v1.0.0 (26-Lang Aura + Energy GGUF Suite)" --notes "On-device GGUF Aura + Energy interpretation models fine-tuned on Apple Silicon Metal GPU." || true
+          gh release upload v1.0.0 /tmp/gguf_out_06b/* --clobber
