@@ -154,7 +154,7 @@ jobs:
   # ============================================================================
   train-qwen3-06b:
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v4
       - name: Fine-Tune LumaAura-Qwen3-0.6B on Cloud Apple Silicon Metal GPU
@@ -169,8 +169,8 @@ jobs:
             --chat-format "qwen3_nothink" \
             --num-layers 28 \
             --target-minutes "${{ inputs.minutes_06b || '38' }}" \
-            --min-iters 420 \
-            --max-iters 1500 \
+            --min-iters 280 \
+            --max-iters 1200 \
             --batch-size 2 \
             --rank 16 \
             --scale 2.0 \
